@@ -126,7 +126,7 @@ uptime                                     # long uptime = unrebooted, untested 
 
 ## Output
 
-Write down, somewhere durable:
+Write down:
 - What this box is for, and who depends on it
 - Services that must stay up
 - Anything unexplained (unknown listeners, failed units, mystery cron)
