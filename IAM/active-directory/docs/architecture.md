@@ -1,4 +1,4 @@
-# AD Architecture — Design Decisions
+# AD Architecture: Design Decisions
 
 
 ## 1. Forest & Domain

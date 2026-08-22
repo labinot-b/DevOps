@@ -27,7 +27,7 @@ Set-GPRegistryValue -Name "IT-Admin-Restrictions" -Key "HKLM\SOFTWARE\Policies\M
 New-GPO -Name "Audit-Policy" | New-GPLink -Target $domainDN
 
 # Audit policy settings are typically configured via auditpol.exe rather
-# than registry keys — applied here via a GPO startup script or
+# than registry keys; apply here via a GPO startup script or
 # advanced audit configuration, noted for manual configuration:
 #   Logon Events: Success, Failure
 #   Account Management: Success, Failure

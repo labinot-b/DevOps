@@ -28,9 +28,9 @@ is installed.
 
 ## Verification
 
-- `ipconfig /all` — confirms static IP, mask, gateway.
-- `hostname` — confirms server name.
-- `w32tm /query /status` — confirms time sync source.
+- `ipconfig /all` - confirms static IP, mask, gateway.
+- `hostname` - confirms server name.
+- `w32tm /query /status` - confirms time sync source.
 
 See [`scripts/2-promote-dc01.ps1`](../scripts/2-promote-dc01.ps1).
 
@@ -69,14 +69,14 @@ the domain or installing any AD role.
 
 ### Verification
 
-- `ipconfig /all` — confirms static IP, mask, gateway, and DNS server.
-- `hostname` — confirms server name.
-- `nslookup ad.company.com` — should resolve successfully, since
+- `ipconfig /all` - confirms static IP, mask, gateway, and DNS server.
+- `hostname` - confirms server name.
+- `nslookup ad.company.com` - should resolve successfully, since
   DC02 is querying DC01's DNS zone.
 
 See [`scripts/4-configure-dc02-base.ps1`](../scripts/4-configure-dc02-base.ps1).
 
-## DC02 — Join & Promoted steps
+## DC02 - Join & Promoted steps
 1. Join DC02 to the existing domain and install the AD DS role.
 2. Promote DC02 as an additional Domain Controller in
    `ad.company.com` (not a new forest).

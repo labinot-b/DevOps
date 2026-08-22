@@ -13,7 +13,7 @@ uptime                         # how long since last reboot, load
 cat /etc/os-release
 ```
 
-A very long uptime means unapplied kernel patches and an untested boot path. Every change made since the last reboot— fstab edits, manually loaded modules, services started by hand but never enabled, network config applied live , is unverified against a restart.
+A very long uptime means unapplied kernel patches and an untested boot path. Every change made since the last reboot (fstab edits, manually loaded modules, services started by hand but never enabled, network config applied live) is unverified against a restart.
 
 ## What's actually running
 
@@ -107,7 +107,7 @@ ls -la /etc/.git 2>/dev/null           # etckeeper
 ```
 
 
-## Logs — recent history
+## Logs - Recent History
 
 ```bash
 journalctl -p err -b                    # anything broken since boot

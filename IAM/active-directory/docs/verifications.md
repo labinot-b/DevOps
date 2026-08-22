@@ -1,9 +1,9 @@
 ## DC01 Verification 
 
 ## Config verification
-- `ipconfig /all` — confirms static IP, mask, gateway.
-- `hostname` — confirms server name.
-- `w32tm /query /status` — confirms time sync source.
+- `ipconfig /all` - confirms static IP, mask, gateway.
+- `hostname` - confirms server name.
+- `w32tm /query /status` - confirms time sync source.
 
 ## AD DS health
 
@@ -44,8 +44,8 @@ No hidden errors from promotion.
 ## Replication Verification
 Create a test object on DC01, confirm it replicates to DC02 (and vice versa, to confirm two-way replication)
 
-repadmin /replsummary — quick health overview of replication status between both DCs
+repadmin /replsummary - quick health overview of replication status between both DCs
 
-repadmin /showrepl — detailed replication partner status, last successful sync time, any errors
+repadmin /showrepl - detailed replication partner status, last successful sync time, any errors
 
-dcdiag /test:replications — replication-specific health test (this only becomes meaningful now that there are two DCs, unlike Step 7 where it was a no-op)
+dcdiag /test:replications - replication-specific health test (this only becomes meaningful now that there are two DCs, unlike Step 7 where it was a no-op)
