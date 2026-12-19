@@ -1,0 +1,67 @@
+# Stage template: SonarQube analysis with a blocking quality gate.
+# ci.yml and release.yml both use it.
+#
+# It runs SonarScanner CLI from a script rather than the SonarQube Marketplace
+# tasks. For a GitHub repository those tasks treat only "master" as the default
+# branch, so on main, on tags and on PRs they add branch or PR properties, and
+# SonarQube Community Build rejects those (they need Developer Edition).
+
+parameters:
+  - name: appDir                # the app's folder, relative to the repo root
+    type: string
+  - name: variableGroup         # SONAR_HOST_URL, and SONAR_TOKEN as a secret
+    type: string
+    default: sonarqube-lab
+
+stages:
+  - stage: Scan
+    dependsOn:
+      - Build                   # direct dependency, so its version output is readable here
+      - Test
+    # Community Build keeps one branch per project: a scan from a PR or a feature
+    # branch would overwrite main's results. So only main and release tags
+    # (which are cut from main) are scanned; other runs skip this stage.
+    condition: |
+      and(succeeded(),
+          or(eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+             startsWith(variables['Build.SourceBranch'], 'refs/tags/')))
+    jobs:
+      - job: sonarqube
+        variables:
+          - group: ${{ parameters.variableGroup }}   # linked to this job only
+          - name: semver
+            value: $[ stageDependencies.Build.build.outputs['version.semver'] ]
+        workspace:
+          clean: all
+        steps:
+          - checkout: self
+            fetchDepth: 0       # SonarQube uses git blame to tell new code from old
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Get test reports
+            inputs:
+              buildType: current
+              artifactName: test-reports
+              targetPath: $(Build.SourcesDirectory)/${{ parameters.appDir }}/reports   # where sonar-project.properties looks
+
+          - bash: |
+              set -euo pipefail
+              command -v sonar-scanner >/dev/null ||
+                { echo "##vso[task.logissue type=error]sonar-scanner is not on this agent's PATH"; exit 1; }
+
+              # coverage.xml holds the Test job's checkout path, which can differ
+              # from this job's. Point it here, or SonarQube reports 0% coverage.
+              sed -i "s|<source>.*</source>|<source>$PWD/src</source>|" reports/coverage.xml
+
+              # Everything else comes from sonar-project.properties in this folder.
+              # qualitygate.wait: wait for the server to evaluate the quality gate
+              # and exit non-zero if it fails, which fails this job and the run.
+              sonar-scanner \
+                -Dsonar.projectVersion="$SEMVER" \
+                -Dsonar.qualitygate.wait=true
+            displayName: Analyze and wait for the quality gate
+            workingDirectory: $(Build.SourcesDirectory)/${{ parameters.appDir }}
+            env:
+              SONAR_HOST_URL: $(SONAR_HOST_URL)
+              SONAR_TOKEN: $(SONAR_TOKEN)   # secret variables reach a script only through env
+              SEMVER: $(semver)

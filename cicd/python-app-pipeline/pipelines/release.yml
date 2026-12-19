@@ -1,0 +1,32 @@
+# Release: runs when a tag vMAJOR.MINOR.PATCH is pushed. The same Build, Test
+# and Scan stages as CI, then Package and Publish.
+
+trigger:
+  branches:
+    exclude:
+      - '*'                     # branch pushes never start a release
+  tags:
+    include:
+      - v*.*.*
+    exclude:
+      - v*-*                    # pre-release tags such as v1.3.0-rc.1
+
+pr: none                        # releases come from tags, never from PRs
+
+pool: lab                       # the self-hosted agent on the lab VM
+
+variables:
+  appDir: cicd/python-app-pipeline
+
+stages:
+  - template: templates/build-test.yml
+    parameters:
+      appDir: ${{ variables.appDir }}
+
+  - template: templates/sonar-scan.yml
+    parameters:
+      appDir: ${{ variables.appDir }}
+
+  - template: templates/publish.yml
+    parameters:
+      appDir: ${{ variables.appDir }}

@@ -1,0 +1,112 @@
+# Python app pipeline
+
+An Azure DevOps YAML pipeline that builds, tests, scans, packages and publishes
+a small Python app. SonarQube is a blocking quality gate, Trivy scans the
+container image, and JFrog Artifactory stores what gets released.
+
+The app (`slowtests`) is deliberately tiny: it lists the slowest test cases in
+a JUnit XML report. The pipeline is the point.
+
+## How it fits together
+
+```
+GitHub (this repo) ──► Azure DevOps: pipelines, variable groups
+                                  │ runs jobs on
+                                  ▼
+  Lab VM: self-hosted agent ──► SonarQube (Docker, same VM)
+                                  │ push image and wheel
+                                  ▼
+                        JFrog Artifactory
+```
+
+Two pipelines share the same stage templates:
+
+| Stage | What happens | ci.yml | release.yml |
+|---|---|---|---|
+| Build | work out the version from Git tags, build the wheel once | yes | yes |
+| Test | pytest, with JUnit and coverage reports on the run | yes | yes |
+| Scan | SonarQube analysis; a failed quality gate fails the run | main only | yes |
+| Package | Docker image from that wheel, version check, Trivy scan | | yes |
+| Publish | image and wheel to Artifactory, plus build info | | yes |
+
+- `ci.yml` runs on pushes to any branch and on PRs into `main`.
+- `release.yml` runs on tags `vX.Y.Z`.
+
+## Key ideas
+
+- **Build once, promote the same bits.** The wheel is built in the first
+  stage. Later stages download it as an artifact instead of rebuilding, and
+  the image installs that exact wheel.
+- **Version from Git tags.** `scripts/version-from-git.sh` turns the nearest
+  `vX.Y.Z` tag into the version: `0.2.0` on the tag, `0.2.1-dev.3` three
+  commits later. Nobody edits a version file to release.
+- **Gates that block.** The SonarQube quality gate and the Trivy scan both
+  fail the run. If either fails, nothing is published.
+- **Templates, not copies.** Each stage lives once in `pipelines/templates/`.
+  Both pipelines call the templates with parameters.
+- **No secrets in the repo.** Tokens live in Azure DevOps variable groups,
+  each linked only to the job that needs it, and reach scripts through `env:`.
+- **Self-hosted agent.** The agent runs on the same VM as SonarQube, so the
+  scan can reach it. Fork PRs are not built on it.
+
+## Layout
+
+```
+pipelines/ci.yml                     CI: build, test, scan on main
+pipelines/release.yml                release: all five stages
+pipelines/templates/                 build-test, sonar-scan, publish stages
+scripts/version-from-git.sh          SemVer from the nearest release tag
+sonar-project.properties             what SonarQube analyses
+infra/docker-compose.yml             SonarQube Community Build
+src/slowtests/  tests/               the app and its tests
+Dockerfile                           installs the built wheel, no rebuild
+```
+
+## Quick guide
+
+**You need:** a Linux VM (Ubuntu 24.04 or Rocky 9, 6 GB RAM or more) with
+Docker, Python 3.12, SonarScanner CLI, JFrog CLI and Trivy; an Azure DevOps
+organization; and a JFrog Artifactory instance.
+
+1. **SonarQube.** Elasticsearch inside it refuses to start until the host
+   allows more memory maps, so set that first (it persists across reboots):
+
+   ```bash
+   echo 'vm.max_map_count=524288' | sudo tee /etc/sysctl.d/99-sonarqube.conf
+   sudo sysctl --system
+   docker compose -f infra/docker-compose.yml up -d
+   ```
+
+   Create the project `slowtests`, a token, and a quality gate that fails
+   below 80% coverage.
+2. **Artifactory.** Create a Docker repository and a PyPI repository, and an
+   access token.
+3. **Azure DevOps.**
+   - A self-hosted agent pool `lab`, with the agent installed on the VM.
+   - Variable groups `sonarqube-lab` and `jfrog-lab` holding the URLs and
+     tokens (tokens marked secret).
+   - Two pipelines from `pipelines/ci.yml` and `pipelines/release.yml`.
+4. **Run CI.** Push a branch or open a PR into `main`.
+5. **Release.** Tag a commit on `main` and push the tag:
+
+   ```bash
+   git tag -a v0.1.0 -m "slowtests 0.1.0"
+   git push origin v0.1.0
+   ```
+
+   The release pipeline runs all five stages and publishes `0.1.0` to
+   Artifactory.
+
+To try the app and tests without the pipeline:
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -e ".[test]"
+.venv/bin/pytest
+
+# then the scan and quality gate, against SonarQube on this machine
+read -rsp 'SonarQube token: ' SONAR_TOKEN && export SONAR_TOKEN
+SONAR_HOST_URL=http://localhost:9000 sonar-scanner -Dsonar.qualitygate.wait=true
+```
+
+`read -rsp` keeps the token out of your shell history.

@@ -1,0 +1,36 @@
+# CI: pushes to any branch, and GitHub PRs into main, that touch this lab.
+# Build and Test run every time; Scan runs for main only (see sonar-scan.yml).
+# Nothing is published from here: release.yml does that, from a tag.
+
+trigger:
+  branches:
+    include:
+      - '*'                     # every branch; no tags listed, so a release tag starts only release.yml
+  paths:
+    include:
+      - cicd/python-app-pipeline   # the repo holds other projects; their commits don't start this
+
+# PR validation for GitHub. Keep PR builds from forks disabled: this runs on a
+# self-hosted agent, and a fork's PR would run a stranger's code on it.
+# (Azure Repos ignores this block; there, a branch policy starts PR builds.)
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - cicd/python-app-pipeline
+
+pool: lab                       # the self-hosted agent on the lab VM
+
+variables:
+  appDir: cicd/python-app-pipeline
+
+stages:
+  - template: templates/build-test.yml
+    parameters:
+      appDir: ${{ variables.appDir }}
+
+  - template: templates/sonar-scan.yml
+    parameters:
+      appDir: ${{ variables.appDir }}

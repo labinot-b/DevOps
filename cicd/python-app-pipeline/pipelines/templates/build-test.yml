@@ -1,0 +1,93 @@
+# Stage template: Build and Test. ci.yml and release.yml both use it, so a
+# release goes through exactly the steps CI ran.
+#
+#   Build  works out the version from Git tags and builds the wheel, once
+#   Test   runs pytest, which writes JUnit and coverage XML (pyproject.toml)
+
+parameters:
+  - name: appDir                # the app's folder, relative to the repo root
+    type: string
+  - name: python                # interpreter installed on the self-hosted agent
+    type: string
+    default: python3.12
+
+stages:
+  - stage: Build
+    jobs:
+      - job: build
+        workspace:
+          clean: all            # self-hosted agents keep old workspaces; start empty
+        steps:
+          - checkout: self
+            fetchDepth: 0       # the version script needs the nearest tag and every commit since
+            fetchTags: true
+
+          # Git tags are the only source of the version. This step hands it on
+          # three ways: the run's build number, output variables for later
+          # stages, and VERSION, which setuptools reads to version the wheel.
+          - bash: |
+              set -euo pipefail
+              semver=$(scripts/version-from-git.sh)                  # e.g. 1.4.3-dev.5: build number, image tag
+              pep440=$(scripts/version-from-git.sh --format pep440)  # e.g. 1.4.3.dev5: the same version, spelled for Python
+              echo "##vso[build.updatebuildnumber]$semver"
+              echo "##vso[task.setvariable variable=semver;isOutput=true]$semver"
+              echo "##vso[task.setvariable variable=pep440;isOutput=true]$pep440"
+              printf '%s\n' "$pep440" > VERSION
+            name: version       # later stages read version.semver and version.pep440
+            displayName: Version from Git tags
+            workingDirectory: $(Build.SourcesDirectory)/${{ parameters.appDir }}
+
+          # A throwaway venv in the job's temp folder, which the agent deletes.
+          - bash: |
+              set -euo pipefail
+              "$PYTHON" -m venv "$AGENT_TEMPDIRECTORY/venv"
+              "$AGENT_TEMPDIRECTORY/venv/bin/pip" install --quiet build
+              "$AGENT_TEMPDIRECTORY/venv/bin/python" -m build --wheel --outdir "$BUILD_ARTIFACTSTAGINGDIRECTORY/dist"
+            displayName: Build wheel
+            workingDirectory: $(Build.SourcesDirectory)/${{ parameters.appDir }}
+            env:
+              PYTHON: ${{ parameters.python }}
+
+          # Stored with the run. Package puts this exact file into the image and
+          # Publish uploads it: nothing is rebuilt after the tests.
+          - publish: $(Build.ArtifactStagingDirectory)/dist
+            artifact: dist
+            displayName: Keep wheel for later stages
+
+  - stage: Test
+    dependsOn: Build
+    jobs:
+      - job: test
+        workspace:
+          clean: all
+        steps:
+          - checkout: self
+            fetchDepth: 1       # tests don't need history
+
+          # Editable install: tests import the code from src/, so coverage.xml
+          # points at the same files SonarQube analyses.
+          - bash: |
+              set -euo pipefail
+              "$PYTHON" -m venv "$AGENT_TEMPDIRECTORY/venv"
+              "$AGENT_TEMPDIRECTORY/venv/bin/pip" install --quiet --editable ".[test]"
+              "$AGENT_TEMPDIRECTORY/venv/bin/python" -m pytest   # writes reports/junit.xml and reports/coverage.xml
+            displayName: Run tests with coverage
+            workingDirectory: $(Build.SourcesDirectory)/${{ parameters.appDir }}
+            env:
+              PYTHON: ${{ parameters.python }}
+
+          - task: PublishTestResults@2
+            displayName: Publish test results
+            condition: succeededOrFailed()   # failed tests are the ones worth seeing
+            inputs:
+              testResultsFormat: JUnit
+              searchFolder: $(Build.SourcesDirectory)/${{ parameters.appDir }}/reports
+              testResultsFiles: junit.xml
+              testRunTitle: slowtests unit tests
+
+          # Scan reads coverage.xml from this artifact. Published only on success:
+          # an artifact name can be used once per run, so publishing it from a
+          # failed attempt would break "Rerun failed jobs".
+          - publish: $(Build.SourcesDirectory)/${{ parameters.appDir }}/reports
+            artifact: test-reports
+            displayName: Keep reports for the Scan stage

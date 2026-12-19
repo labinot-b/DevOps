@@ -1,0 +1,172 @@
+# Stage template: Package and Publish. Only release.yml uses it.
+#
+#   Package  builds the image from the tested wheel, checks the version inside
+#            it, scans it with Trivy, and stores the image with the run
+#   Publish  pushes that image and the wheel to Artifactory with the JFrog CLI,
+#            plus build info linking both to the commit and this run
+
+parameters:
+  - name: appDir                # the app's folder, relative to the repo root
+    type: string
+  - name: appName               # image name, CLI name and Artifactory build name
+    type: string
+    default: slowtests
+  - name: python                # interpreter installed on the self-hosted agent
+    type: string
+    default: python3.12
+  - name: variableGroup         # JFROG_URL, JFROG_USER, JFROG_TOKEN (secret), JFROG_DOCKER_REPO, JFROG_PYPI_REPO
+    type: string
+    default: jfrog-lab
+
+stages:
+  - stage: Package
+    dependsOn:
+      - Build                   # version outputs
+      - Scan                    # nothing is packaged unless the quality gate passed
+    jobs:
+      - job: image
+        variables:
+          semver: $[ stageDependencies.Build.build.outputs['version.semver'] ]
+          pep440: $[ stageDependencies.Build.build.outputs['version.pep440'] ]
+        workspace:
+          clean: all
+        steps:
+          # Only an exact release tag is published. A manual run of release.yml
+          # on a branch gets a dev version from the script and stops here.
+          - bash: |
+              set -euo pipefail
+              if [ "$BUILD_SOURCEBRANCH" != "refs/tags/v$SEMVER" ]; then
+                echo "##vso[task.logissue type=error]$BUILD_SOURCEBRANCH is not the release tag v$SEMVER, so nothing is published"
+                exit 1
+              fi
+            displayName: Check this run is for a release tag
+            env:
+              SEMVER: $(semver)
+
+          - checkout: self
+            fetchDepth: 1       # only the Dockerfile is needed
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Get wheel
+            inputs:
+              buildType: current
+              artifactName: dist
+              targetPath: $(Build.SourcesDirectory)/${{ parameters.appDir }}/dist   # where the Dockerfile expects it
+
+          - bash: |
+              set -euo pipefail
+              command -v trivy >/dev/null ||
+                { echo "##vso[task.logissue type=error]trivy is not on this agent's PATH"; exit 1; }
+
+              image="$APP_NAME:$SEMVER"
+              trap 'docker image rm "$image" >/dev/null 2>&1 || true' EXIT   # leave nothing behind on the agent
+
+              docker build --pull \
+                --build-arg VERSION="$SEMVER" \
+                --build-arg REVISION="$BUILD_SOURCEVERSION" \
+                --tag "$image" .
+
+              # Smoke test: the CLI inside the image must report the wheel's version.
+              reported=$(docker run --rm "$image" --version)
+              if [ "$reported" != "$APP_NAME $PEP440" ]; then
+                echo "##vso[task.logissue type=error]image reports '$reported', expected '$APP_NAME $PEP440'"
+                exit 1
+              fi
+
+              # Vulnerability scan, before anything is published. The app has no
+              # dependencies, so findings come from the base image (Debian packages,
+              # Python, pip). --exit-code 1 fails the stage on HIGH or CRITICAL ones.
+              # --ignore-unfixed skips those with no fixed version yet: no rebuild
+              # could remove them. To accept one finding, list its ID in a
+              # .trivyignore file in this folder, with a comment saying why.
+              trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+                --exit-code 1 --no-progress "$image"
+
+              # Stored with the run, so Publish pushes this exact image whichever agent runs it.
+              mkdir -p "$BUILD_ARTIFACTSTAGINGDIRECTORY/image"
+              docker save "$image" | gzip > "$BUILD_ARTIFACTSTAGINGDIRECTORY/image/$APP_NAME.tar.gz"
+            displayName: Build, smoke-test and scan image
+            workingDirectory: $(Build.SourcesDirectory)/${{ parameters.appDir }}
+            env:
+              APP_NAME: ${{ parameters.appName }}
+              SEMVER: $(semver)
+              PEP440: $(pep440)
+
+          - publish: $(Build.ArtifactStagingDirectory)/image
+            artifact: image
+            displayName: Keep image for the Publish stage
+
+  - stage: Publish
+    dependsOn:
+      - Build
+      - Package
+    jobs:
+      - job: artifactory
+        variables:
+          - group: ${{ parameters.variableGroup }}   # linked to this job only
+          - name: semver
+            value: $[ stageDependencies.Build.build.outputs['version.semver'] ]
+        workspace:
+          clean: all
+        steps:
+          - checkout: self
+            fetchDepth: 1       # build-add-git reads the commit and remote from .git
+
+          - download: current   # lands in $(Pipeline.Workspace)/dist
+            artifact: dist
+            displayName: Get wheel
+
+          - download: current
+            artifact: image
+            displayName: Get image
+
+          - bash: |
+              set -euo pipefail
+              for tool in jf docker "$PYTHON"; do
+                command -v "$tool" >/dev/null ||
+                  { echo "##vso[task.logissue type=error]$tool is not on this agent's PATH"; exit 1; }
+              done
+
+              # jf keeps its server config, and the docker login it performs, in
+              # this job's temp folder, which the agent deletes after the job.
+              export JFROG_CLI_HOME_DIR="$AGENT_TEMPDIRECTORY/jfrog"
+              export DOCKER_CONFIG="$AGENT_TEMPDIRECTORY/docker"
+              # Build info in Artifactory links back to this run.
+              export JFROG_CLI_BUILD_URL="${SYSTEM_COLLECTIONURI}${SYSTEM_TEAMPROJECTID}/_build/results?buildId=${BUILD_BUILDID}"
+
+              # Token on stdin, never on the command line. --user as well:
+              # jf's automatic docker login needs a username.
+              printf '%s' "$JFROG_TOKEN" |
+                jf config add lab --url="$JFROG_URL" --user="$JFROG_USER" \
+                  --access-token-stdin --interactive=false
+
+              # Image: the one Package built and checked, retagged for Artifactory.
+              registry=${JFROG_URL#https://}
+              registry=${registry%%/*}
+              image="$registry/$JFROG_DOCKER_REPO/$APP_NAME:$SEMVER"
+              gunzip -c "$PIPELINE_WORKSPACE/image/$APP_NAME.tar.gz" | docker load
+              docker tag "$APP_NAME:$SEMVER" "$image"
+              trap 'docker image rm "$image" "$APP_NAME:$SEMVER" >/dev/null 2>&1 || true' EXIT
+              jf docker push "$image" --build-name="$APP_NAME" --build-number="$SEMVER"
+
+              # Wheel: jf twine runs twine against the repo set by pip-config, so
+              # the package is indexed as PyPI (pip can install it), not just stored.
+              "$PYTHON" -m venv "$AGENT_TEMPDIRECTORY/venv"
+              "$AGENT_TEMPDIRECTORY/venv/bin/pip" install --quiet twine
+              export PATH="$AGENT_TEMPDIRECTORY/venv/bin:$PATH"
+              jf pip-config --server-id-deploy=lab --repo-deploy="$JFROG_PYPI_REPO"
+              jf twine upload "$PIPELINE_WORKSPACE"/dist/*.whl --build-name="$APP_NAME" --build-number="$SEMVER"
+
+              # Build info: both artifacts, the Git commit, and the link to this run.
+              jf rt build-add-git "$APP_NAME" "$SEMVER"
+              jf rt build-publish "$APP_NAME" "$SEMVER"
+            displayName: Push image and wheel to Artifactory
+            env:
+              JFROG_URL: $(JFROG_URL)
+              JFROG_USER: $(JFROG_USER)
+              JFROG_TOKEN: $(JFROG_TOKEN)   # secret variables reach a script only through env
+              JFROG_DOCKER_REPO: $(JFROG_DOCKER_REPO)
+              JFROG_PYPI_REPO: $(JFROG_PYPI_REPO)
+              SEMVER: $(semver)
+              APP_NAME: ${{ parameters.appName }}
+              PYTHON: ${{ parameters.python }}

@@ -1,0 +1,27 @@
+# SonarQube Community Build for the lab: one container, embedded H2 database.
+# H2 is fine for a lab but can't be upgraded or migrated, so not for real use.
+# The host needs vm.max_map_count raised first (README, Quick guide, step 1).
+#
+#   docker compose -f infra/docker-compose.yml up -d
+#   docker compose -f infra/docker-compose.yml logs -f   # wait for "SonarQube is operational"
+
+services:
+  sonarqube:
+    image: sonarqube:community          # moving tag; pin a version tag to control upgrades
+    container_name: sonarqube
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    ulimits:
+      nofile:                           # Elasticsearch inside SonarQube needs many open files
+        soft: 131072
+        hard: 131072
+    volumes:                            # projects, tokens and the quality gate survive a re-create
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_extensions:/opt/sonarqube/extensions
+      - sonarqube_logs:/opt/sonarqube/logs
+
+volumes:
+  sonarqube_data:
+  sonarqube_extensions:
+  sonarqube_logs:

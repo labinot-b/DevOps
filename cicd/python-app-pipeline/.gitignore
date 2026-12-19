@@ -1,0 +1,10 @@
+# Local Python and test output. CI produces its own copies of all of these.
+__pycache__/
+*.egg-info/
+.venv/
+build/
+dist/
+reports/
+.coverage
+.pytest_cache/
+.scannerwork/
