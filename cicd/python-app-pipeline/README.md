@@ -77,15 +77,26 @@ organization; and a JFrog Artifactory instance.
    docker compose -f infra/docker-compose.yml up -d
    ```
 
-   Create the project `slowtests`, a token, and a quality gate that fails
-   below 80% coverage.
-2. **Artifactory.** Create a Docker repository and a PyPI repository, and an
-   access token.
+   Create the project `slowtests` and a token for it. Create a quality gate
+   with one condition, Coverage is less than 80% on **Overall Code**, and
+   assign it to `slowtests` (the default gate only checks new code).
+2. **Artifactory.** A Docker and a PyPI local repository (PyPI needs a paid
+   plan or the trial; the free Container Registry has none), plus an access
+   token and your username.
 3. **Azure DevOps.**
-   - A self-hosted agent pool `lab`, with the agent installed on the VM.
-   - Variable groups `sonarqube-lab` and `jfrog-lab` holding the URLs and
-     tokens (tokens marked secret).
-   - Two pipelines from `pipelines/ci.yml` and `pipelines/release.yml`.
+   - A self-hosted agent pool `lab`, with the agent on the VM. Its user must
+     be in the `docker` group.
+   - Two variable groups in Pipelines → Library (mark tokens secret):
+
+     | Group | Variables |
+     |---|---|
+     | `sonarqube-lab` | `SONAR_HOST_URL` = `http://localhost:9000`, `SONAR_TOKEN` |
+     | `jfrog-lab` | `JFROG_URL`, `JFROG_USER`, `JFROG_TOKEN`, `JFROG_DOCKER_REPO`, `JFROG_PYPI_REPO` |
+
+   - Two pipelines from existing YAML:
+     `/cicd/python-app-pipeline/pipelines/ci.yml` and `.../release.yml`.
+   - Disable builds of PRs from forks: the agent is your own VM, so fork
+     code would run on it.
 4. **Run CI.** Push a branch or open a PR into `main`.
 5. **Release.** Tag a commit on `main` and push the tag:
 
