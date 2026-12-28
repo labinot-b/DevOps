@@ -68,12 +68,16 @@ Dockerfile                           installs the built wheel, no rebuild
 Docker, Python 3.12, SonarScanner CLI, JFrog CLI and Trivy; an Azure DevOps
 organization; and a JFrog Artifactory instance.
 
-1. **SonarQube.** Elasticsearch inside it refuses to start until the host
-   allows more memory maps, so set that first (it persists across reboots):
+1. **SonarQube.** Elasticsearch inside it refuses to start while the host's
+   `vm.max_map_count` is below 524288. Ubuntu 24.04 already ships 1048576;
+   Rocky 9 keeps the kernel default of 65530. Raise it only when it is lower,
+   so a higher default isn't cut down (the file persists across reboots):
 
    ```bash
-   echo 'vm.max_map_count=524288' | sudo tee /etc/sysctl.d/99-sonarqube.conf
-   sudo sysctl --system
+   [ "$(sysctl -n vm.max_map_count)" -ge 524288 ] || {
+     echo 'vm.max_map_count=524288' | sudo tee /etc/sysctl.d/99-sonarqube.conf
+     sudo sysctl --system
+   }
    docker compose -f infra/docker-compose.yml up -d
    ```
 
@@ -121,3 +125,32 @@ SONAR_HOST_URL=http://localhost:9000 sonar-scanner -Dsonar.qualitygate.wait=true
 ```
 
 `read -rsp` keeps the token out of your shell history.
+
+## Pipeline runs
+
+Screenshots from the lab: Ubuntu 24.04 VM on Azure, self-hosted agent,
+Azure DevOps Services, SonarQube Community Build, JFrog Artifactory (cloud).
+
+**CI on main: build, test, scan**
+
+![Green CI run](screenshots/ci-green-run.png)
+
+**Coverage drops below 80%: the quality gate stops the run**
+
+![Quality gate failing](screenshots/sonarqube-quality-gate-blocking.png)
+
+**Release from tag v0.1.0: all five stages**
+
+![Green release run](screenshots/release-green-run.png)
+
+**Trivy scan in Package: no fixable HIGH or CRITICAL findings**
+
+![Trivy scan](screenshots/trivy-security-scan-logs.png)
+
+**Published to Artifactory: the image and the wheel, version 0.1.0**
+
+![Image in Artifactory](screenshots/image-publish-jfrog.png)
+
+![Wheel in Artifactory](screenshots/artifactory-pypi-publish.png)
+
+![Both packages in Artifactory](screenshots/artifactory-packages.png)
